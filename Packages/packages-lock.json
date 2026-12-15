@@ -62,12 +62,11 @@
       "url": "https://package.openupm.com"
     },
     "com.fieldday.opengamedata-unity": {
-      "version": "file:com.fieldday.opengamedata-unity@1.0.14",
+      "version": "3.0.0-rc1",
       "depth": 0,
-      "source": "embedded",
-      "dependencies": {
-        "com.unity.textmeshpro": "1.0.0"
-      }
+      "source": "registry",
+      "dependencies": {},
+      "url": "https://package.openupm.com"
     },
     "com.unity.2d.sprite": {
       "version": "1.0.0",
