@@ -540,6 +540,8 @@ namespace Zavala.Data {
         [NonSerialized] private bool m_IsQuality;
 
         [NonSerialized] private ushort m_CurrentRegionIndex;
+        [NonSerialized] private int m_SessionCount;        // OGD 1.0 player_history
+        [NonSerialized] private int m_CountiesUnlocked;    // OGD 1.0 player_history
         [NonSerialized] private int m_CurrentBudget = -1;
         [NonSerialized] private string m_CurrentMode = Mode.View;
         [NonSerialized] private PolicyStateData m_CountyPolicies;
@@ -685,7 +687,10 @@ namespace Zavala.Data {
                 ClientLogVersion = CLIENT_LOG_VERSION
             });
             m_Log.SetUserId(userCode);
-            m_Log.NewEvent("session_start");
+            m_SessionCount++;
+            ResubmitPlayerHistory();
+            ResubmitGameSegment();
+            m_Log.NewEvent(OGDEventCodes.SessionStart, "session_start");
         }
 
         private void OnDestroy() {
@@ -714,6 +719,31 @@ namespace Zavala.Data {
             m_WinConditionsMet = new WinConditionStateData();
             InitializePolicyChoiceState();
             ResubmitGameState();
+            ResubmitGameSegment();
+        }
+
+        /// <summary>
+        /// OGD 1.0: game_segment carries the county the player is acting in -- the identity
+        /// analysis groups on. Deliberately ONE short scalar: game_segment rides every event, so
+        /// each field is paid on every event. (Bloom has no sim-year/season field to pair with it;
+        /// nothing was invented to fill one.)
+        /// </summary>
+        private void ResubmitGameSegment() {
+            using (var seg = m_Log.OpenGameSegment()) {
+                seg.Param("county", EnumLookup.RegionName[m_CurrentRegionIndex]);
+            }
+        }
+
+        /// <summary>
+        /// OGD 1.0: player_history. Under schema 1.0 this rides the upload header once per
+        /// REQUEST (OGDLog.cs:745-747), not once per event -- but it repeats on every flush, so it
+        /// is kept to two small cumulative counters that are not otherwise visible mid-session.
+        /// </summary>
+        private void ResubmitPlayerHistory() {
+            using (var h = m_Log.OpenUserData()) {
+                h.Param("sessions", m_SessionCount);
+                h.Param("counties_unlocked", m_CountiesUnlocked);
+            }
         }
 
         private void ResubmitGameState() {
@@ -735,6 +765,7 @@ namespace Zavala.Data {
             //         current_county : str
             m_CurrentRegionIndex = region;
             ResubmitGameState();
+            ResubmitGameSegment();
         }
 
         private void UpdateMoneyState(int budget) {
@@ -884,63 +915,65 @@ namespace Zavala.Data {
 
         private void LogClickedCredits() {
             // click_credits { }
-            m_Log.Log("click_credits");
+            m_Log.Log(OGDEventCodes.ClickCredits, "click_credits");
         }
 
         private void LogExitedCredits() {
             // close_credits { }
-            m_Log.Log("close_credits");
+            m_Log.Log(OGDEventCodes.CloseCredits, "close_credits");
         }
         private void LogNewGameClicked() {
         // click_new_game { }
-            m_Log.Log("click_new_game");  
+            m_Log.Log(OGDEventCodes.ClickNewGame, "click_new_game");  
         }
 
         private void LogResumeGameClicked() {
             // click_resume_game { }
-            m_Log.Log("click_resume_game");
+            m_Log.Log(OGDEventCodes.ClickResumeGame, "click_resume_game");
         }
 
 
         private void LogFullscreenToggled(bool toggle) {
             // toggle_fullscreen_setting { enable : bool }
-            using (var e = m_Log.NewEvent("toggle_fullscreen_setting")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ToggleFullscreenSetting, "toggle_fullscreen_setting")) {
                 e.Param("enable", toggle);
             }
         }
 
         private void LogQualityToggled(bool toggle) {
             // toggle_hq_graphics { enable : bool }
-            using (var e = m_Log.NewEvent("toggle_hq_graphics")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ToggleHqGraphics, "toggle_hq_graphics")) {
                 e.Param("enable", toggle);
             }
         }
 
         private void LogPlayClicked() {
             // click_play_game { }
-            m_Log.Log("click_play_game");
+            m_Log.Log(OGDEventCodes.ClickPlayGame, "click_play_game");
         }
 
         private void LogReturnToMainMenu() {
             // click_return_main_menu { }
-            m_Log.Log("click_return_main_menu");
+            m_Log.Log(OGDEventCodes.ClickReturnMainMenu, "click_return_main_menu");
         }
 
         private void LogGameStarted() {
             // game_started { music_volume : float, fullscreen_enabled : bool, hq_graphics_enabled : bool, map_state : BuildMap }
-            using (var e = m_Log.NewEvent("game_start", m_JsonBuilder)) {
+            {
                 UserSettings s = Game.SharedState.Get<UserSettings>();
-                e.Field("music_volume", s.MusicVolume);
-                e.Field("fullscreen_enabled", ScreenUtility.GetFullscreen());
-                e.Field("hq_graphics_enabled", s.HighQualityMode);
-                e.BeginObject("map_state");
-                GenerateMapState(e);
-                e.EndObject();
+                m_JsonBuilder.Begin()
+                    .Field("music_volume", s.MusicVolume)
+                    .Field("fullscreen_enabled", ScreenUtility.GetFullscreen())
+                    .Field("hq_graphics_enabled", s.HighQualityMode)
+                    .BeginObject("map_state");
+                GenerateMapState(m_JsonBuilder);
+                m_JsonBuilder.EndObject();
+                m_Log.Log(OGDEventCodes.GameStart, "game_start", m_JsonBuilder.End());
             }
         }
 
         private void LogVolumeChanged(ZoomVolData data) {
-            using (var e = m_Log.NewEvent("set_music_volume")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.SetMusicVolume, "set_music_volume")) {
                 e.Param("old_volume", data.Start);
                 e.Param("new_volume", data.End);
                 // e.Param("type", data.UsedWheel ? "SLIDE" : "CLICK")
@@ -957,18 +990,18 @@ namespace Zavala.Data {
 
         private void LogGamePaused() {
             // TODO: do we want to log every pause or just player pauses?
-            m_Log.Log("pause_game");
+            m_Log.Log(OGDEventCodes.PauseGame, "pause_game");
         }
 
         private void LogGameResumed() {
             // TODO: do we want to log every pause or just player pauses?
-            m_Log.Log("unpause_game");
+            m_Log.Log(OGDEventCodes.UnpauseGame, "unpause_game");
         }
 
         #region Build
         private void LogStartBuildMode() {
             // toggle_map_mode { new_mode : enum(VIEW, BUILD)
-            using (var e = m_Log.NewEvent("toggle_map_mode")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ToggleMapMode, "toggle_map_mode")) {
                 e.Param("new_mode", Mode.Build);
             }
             UpdateBuildState(Mode.Build);
@@ -976,17 +1009,18 @@ namespace Zavala.Data {
 
         private void LogDisplayBuildMenu() {
             // build_menu_displayed { available_buildings : array[dict] // each item has name and price }
-            using (var e = m_Log.NewEvent("build_menu_displayed", m_JsonBuilder)) {
-                e.BeginArray("available_buildings");
-                ShopUtility.GetShopUnlockData(e);
-                e.EndArray();
+            {
+                m_JsonBuilder.Begin().BeginArray("available_buildings");
+                ShopUtility.GetShopUnlockData(m_JsonBuilder);
+                m_JsonBuilder.EndArray();
+                m_Log.Log(OGDEventCodes.BuildMenuDisplayed, "build_menu_displayed", m_JsonBuilder.End());
             }
         }
 
         private void LogSelectedBuildTool(UserBuildTool tool) {
             // select_building_type { building_type, cost }
             string toolName = EnumLookup.BuildTool[(int)tool];
-            using (var e = m_Log.NewEvent("select_building_type")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.SelectBuildingType, "select_building_type")) {
                 e.Param("building_type", toolName);
                 e.Param("cost", ShopUtility.PriceLookup(tool));
             }
@@ -1006,7 +1040,7 @@ namespace Zavala.Data {
             // hover_build_tile { tile_index, is_valid }
             bool valid = idx >= 0;
             if (!valid) idx *= -1;
-            using (var e = m_Log.NewEvent("hover_build_tile")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.HoverBuildTile, "hover_build_tile")) {
                 e.Param("tile_index", idx);
                 e.Param("is_valid", valid);
             }
@@ -1014,7 +1048,7 @@ namespace Zavala.Data {
 
         private void LogBuildInvalid(int idx) {
             // click_build_invalid { tile_index, building_type }
-            using (var e = m_Log.NewEvent("click_build_invalid")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickBuildInvalid, "click_build_invalid")) {
                 e.Param("tile_index", idx);
                 e.Param("building_type", m_CurrentTool);
             }
@@ -1022,7 +1056,7 @@ namespace Zavala.Data {
 
         private void LogBuildClick(int idx) {
             // click_build_invalid { tile_index, building_type }
-            using (var e = m_Log.NewEvent("click_build")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickBuild, "click_build")) {
                 e.Param("tile_index", idx);
                 e.Param("building_type", m_CurrentTool);
             }
@@ -1030,7 +1064,7 @@ namespace Zavala.Data {
 
         private void LogDestroyClick(int idx) {
             // click_build_invalid { tile_index, building_type }
-            using (var e = m_Log.NewEvent("click_destroy")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickDestroy, "click_destroy")) {
                 e.Param("tile_index", idx);
                 e.Param("building_type", m_CurrentTool); // destroy type
             }
@@ -1039,19 +1073,19 @@ namespace Zavala.Data {
         #region Destroy
         private void LogClickedDestroy() {
             //  click_destroy_mode { }
-            m_Log.Log("click_destroy_mode");
+            m_Log.Log(OGDEventCodes.ClickDestroyMode, "click_destroy_mode");
         }
 
         private void LogStartDestroy() {
             // enter_destroy_mode { }
-            m_Log.Log("enter_destroy_mode");
+            m_Log.Log(OGDEventCodes.EnterDestroyMode, "enter_destroy_mode");
             m_CurrentMode = Mode.Destroy;
             ResubmitGameState();
         }
 
         private void LogHoverDestroy(int idx) {
             // hover_destroy_tile { tile_index, building_type : enum(building types) | null }
-            using (var e = m_Log.NewEvent("hover_destroy_tile")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.HoverDestroyTile, "hover_destroy_tile")) {
                 e.Param("tile_index", idx);
                 // TODO: e.Param("building_type", type | null);
                 // How to get this data cheaply?
@@ -1060,7 +1094,7 @@ namespace Zavala.Data {
 
         private void LogDestroyInvalid(int idx) {
             // click_destroy_invalid { tile_index, terrain_type }
-            using (var e = m_Log.NewEvent("click_destroy_invalid")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickDestroyInvalid, "click_destroy_invalid")) {
                 e.Param("tile_index", idx);
                 // TODO: e.Param("terrain_type", type);
                 //          water, deep, grass, tree, rock
@@ -1069,18 +1103,18 @@ namespace Zavala.Data {
 
         private void LogConfirmedDestroy() {
             // click_confirm_destroy { }
-            m_Log.Log("click_confirm_destroy");
+            m_Log.Log(OGDEventCodes.ClickConfirmDestroy, "click_confirm_destroy");
         }
 
         private void LogClickedExitDestroy() {
             // click_exit_destroy { }
-            m_Log.Log("click_exit_destroy");
+            m_Log.Log(OGDEventCodes.ClickExitDestroy, "click_exit_destroy");
         }
 
        
         private void LogEndDestroy() {
             // exit_destroy_mode { }
-            m_Log.Log("exit_destroy_mode");
+            m_Log.Log(OGDEventCodes.ExitDestroyMode, "exit_destroy_mode");
             m_CurrentMode = Mode.Build;
             ResubmitGameState();
         }
@@ -1092,7 +1126,7 @@ namespace Zavala.Data {
 
         private void LogQueuedBuilding(ActionCommit commit) {
             //      queue_building { Building, total_cost, funds_remaining }
-            using (var e = m_Log.NewEvent("building_queued")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.BuildingQueued, "building_queued")) {
                 e.Param("building", PrintBuildingParam(commit));
                 //          Building : { building_type, tile_index, cost, connections : array[bool], build_type : enum(BUILD, DESTROY) }
                 int tot = Game.SharedState.Get<ShopState>().RunningCost + commit.Cost;
@@ -1103,7 +1137,7 @@ namespace Zavala.Data {
 
         private void LogUnqueuedBuilding(ActionCommit commit) {
             //  unqueue_building { Building, total_cost, funds_remaining }
-            using (var e = m_Log.NewEvent("building_dequeued")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.BuildingDequeued, "building_dequeued")) {
                 e.Param("building", PrintBuildingParam(commit));
                 //  Building : { building_type, tile_index, cost, connections : array[bool], build_type : enum(BUILD, DESTROY) }
                 int tot = Game.SharedState.Get<ShopState>().RunningCost - commit.Cost;
@@ -1130,7 +1164,7 @@ namespace Zavala.Data {
             // click_execute_build { built_items : array[Building], total_cost, funds_remaining }
 
             ShopState s = Game.SharedState.Get<ShopState>();
-            using (var e = m_Log.NewEvent("execute_build_queue")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ExecuteBuildQueue, "execute_build_queue")) {
                 e.Param("built_items", GetCommitChainData(chains));
                 e.Param("total_cost", s.RunningCost);
                 e.Param("funds_remaining", m_CurrentBudget - s.RunningCost);
@@ -1157,7 +1191,7 @@ namespace Zavala.Data {
 
         private void LogEndBuildMode() {
             // toggle_map_mode { new_mode : enum(VIEW, BUILD)
-            using (var e = m_Log.NewEvent("toggle_map_mode")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ToggleMapMode, "toggle_map_mode")) {
                 e.Param("new_mode", Mode.View);
             }
             m_CurrentMode = Mode.View;
@@ -1171,7 +1205,7 @@ namespace Zavala.Data {
             // NOT IN SCHEMA
             // ADD?: county_changed { county_name }
             string county = EnumLookup.RegionName[newRegion];
-            using (var e = m_Log.NewEvent("county_changed")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.CountyChanged, "county_changed")) {
                 e.Param("county_name", county);
             }
             UpdateRegionState(newRegion);
@@ -1179,7 +1213,7 @@ namespace Zavala.Data {
 
         private void LogZoom(ZoomVolData info) {
             // change_zoom { start_zoom: float, end_zoom : float, with_mousewheel : bool }
-            using (var e = m_Log.NewEvent("change_zoom")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ChangeZoom, "change_zoom")) {
                 e.Param("start_zoom", info.Start);
                 e.Param("end_zoom", info.End);
                 e.Param("zoom_type", info.UsedWheel ? "SCROLL" : "BUTTON");
@@ -1192,7 +1226,9 @@ namespace Zavala.Data {
                 .Field("county_name", EnumLookup.RegionName[newRegion])
                 .BeginArray("county_state");
             GenerateCountyState(m_JsonBuilder, newRegion).EndArray();
-            m_Log.Log("county_unlocked", m_JsonBuilder.End());
+            m_Log.Log(OGDEventCodes.CountyUnlocked, "county_unlocked", m_JsonBuilder.End());
+            m_CountiesUnlocked++;
+            ResubmitPlayerHistory();
         }
 
         private JsonBuilder GenerateCountyState(JsonBuilder json, ushort regionIndex) {
@@ -1311,14 +1347,14 @@ namespace Zavala.Data {
 
         private void LogBuildingUnlocked(UserBuildTool type) {
             // unlock_building_type { building_type }
-            using (var e = m_Log.NewEvent("building_type_unlocked")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.BuildingTypeUnlocked, "building_type_unlocked")) {
                 e.Param("building_type", EnumLookup.BuildingType[(int)type]);
             }
         }
 
         private void LogExportDepot(ExportDepotData data) {
             // export_depot_spawned { depot_id, tile_index }
-            using (var e = m_Log.NewEvent("export_depot_spawned")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ExportDepotSpawned, "export_depot_spawned")) {
                 e.Param("depot_id", data.Id);
                 e.Param("tile_index", data.TileIndex);
             }
@@ -1338,14 +1374,14 @@ namespace Zavala.Data {
         #region Advisor/Policy
         private void LogAdvisorButtonClicked(AdvisorType type) {
             // click_open_policy_category { category : enum(ECON, ECOLOGY) }
-            using (var e = m_Log.NewEvent("click_open_policy_category")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickOpenPolicyCategory, "click_open_policy_category")) {
                 e.Param("category", EnumLookup.AdvisorType[(int)type]);
             }
         }
 
         private void LogPolicyOpened(PolicyType type, bool fromTaskbar) {
             // click_open_policy { policy: enum(...), from_taskbar : bool }
-            using (var e = m_Log.NewEvent("click_open_policy")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickOpenPolicy, "click_open_policy")) {
                 e.Param("policy", EnumLookup.PolicyType[(int)type]);
                 e.Param("from_taskbar", fromTaskbar);
             }
@@ -1353,7 +1389,7 @@ namespace Zavala.Data {
 
         private void LogHoverPolicy(PolicyData data) { // policy, level, hint text
             // hover_policy_card { choice_number, choice_name, choice_text }
-            using (var e = m_Log.NewEvent("hover_policy_card")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.HoverPolicyCard, "hover_policy_card")) {
                 e.Param("policy", EnumLookup.PolicyType[(int)data.Type]);
                 e.Param("choice_name", Loc.Find("cards." + EnumLookup.PolicyType[(int)data.Type] + "." + EnumLookup.PolicyLevel[data.Level]));
                 e.Param("choice_number", data.Level);
@@ -1362,7 +1398,7 @@ namespace Zavala.Data {
         }
 
         private void LogPolicySet(PolicyData data) { // policy and level
-            using (var e = m_Log.NewEvent("select_policy_card")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.SelectPolicyCard, "select_policy_card")) {
                 e.Param("policy", EnumLookup.PolicyType[(int)data.Type]);
                 e.Param("choice_name", Loc.Find("cards." + EnumLookup.PolicyType[(int)data.Type] + "." + EnumLookup.PolicyLevel[data.Level]));
                 e.Param("choice_number", data.Level);
@@ -1372,7 +1408,7 @@ namespace Zavala.Data {
         }
         private void LogPolicyUnlocked(PolicyType type) {
             // unlock_policy { policy_name }
-            using (var e = m_Log.NewEvent("policy_unlocked")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.PolicyUnlocked, "policy_unlocked")) {
                 e.Param("policy_name", EnumLookup.PolicyType[(int)type]);
             }
             UpdatePolicyLockedState(type, false);
@@ -1380,7 +1416,7 @@ namespace Zavala.Data {
 
         private void LogUnlockView(bool isEcon) {
             //unlock_view { view_type : enum(PHOSPHORUS_VIEW, ECONOMY_VIEW) }
-            using (var e = m_Log.NewEvent("view_unlocked")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ViewUnlocked, "view_unlocked")) {
                 if (isEcon) {
                     e.Param("view_type", "ECONOMY_VIEW");
                 } else {
@@ -1393,9 +1429,9 @@ namespace Zavala.Data {
             // open_economy_view { }
             // close_economy_view { }
             if (toggle) {
-                m_Log.Log("open_economy_view");
+                m_Log.Log(OGDEventCodes.OpenEconomyView, "open_economy_view");
             } else {
-                m_Log.Log("close_economy_view");
+                m_Log.Log(OGDEventCodes.CloseEconomyView, "close_economy_view");
             }
         }
 
@@ -1403,9 +1439,9 @@ namespace Zavala.Data {
             // ADD?: open_phosphorus_view { }
             // ADD?: close_phosphorus_view { }
             if (toggle) {
-                m_Log.Log("open_phosphorus_view");
+                m_Log.Log(OGDEventCodes.OpenPhosphorusView, "open_phosphorus_view");
             } else {
-                m_Log.Log("close_phosphorus_view");
+                m_Log.Log(OGDEventCodes.ClosePhosphorusView, "close_phosphorus_view");
             }
             UpdatePhosState(toggle);
         }
@@ -1420,7 +1456,7 @@ namespace Zavala.Data {
 
         private void LogSkimmerAppear(SkimmerData data) {
             // skimmer_appear { tile_index, is_dredger : bool }
-            using (var e = m_Log.NewEvent("skimmer_appeared")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.SkimmerAppeared, "skimmer_appeared")) {
                 e.Param("tile_index", data.TileIndex);
                 e.Param("is_dredger", data.IsDredger);
             }
@@ -1428,7 +1464,7 @@ namespace Zavala.Data {
 
         private void LogSkimmerDisappear(SkimmerData data) {
             // skimmer_disappear { tile_index, is_dredger : bool }
-            using (var e = m_Log.NewEvent("skimmer_disappeared")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.SkimmerDisappeared, "skimmer_disappeared")) {
                 e.Param("tile_index", data.TileIndex);
                 e.Param("is_dredger", data.IsDredger);
             }
@@ -1440,7 +1476,7 @@ namespace Zavala.Data {
 
         private void LogAlertDisplayed(AlertData data) {
             // ADD? alert_displayed { alert_type, tile_index }
-            using (var e = m_Log.NewEvent("local_alert_displayed")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.LocalAlertDisplayed, "local_alert_displayed")) {
                 e.Param("alert_type", EnumLookup.AlertType[(int) data.Type]);
                 e.Param("tile_index", data.TileIndex);
             }
@@ -1451,7 +1487,7 @@ namespace Zavala.Data {
 
         private void LogAlertClicked(AlertData data) {
             // ADD? click_alert { alert_type, tile_index, node_id }
-            using (var e = m_Log.NewEvent("click_local_alert")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickLocalAlert, "click_local_alert")) {
                 e.Param("alert_type", EnumLookup.AlertType[(int) data.Type]);
                 e.Param("tile_index", data.TileIndex);
             }
@@ -1460,7 +1496,7 @@ namespace Zavala.Data {
         private void LogBloomAlert(int idx) {
             // bloom_alert { tile_index, phosphorus_value }
             int phos = Game.SharedState.Get<SimPhosphorusState>().Phosphorus.CurrentState()[idx].Count;
-            using (var e = m_Log.NewEvent("bloom_alert")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.BloomAlert, "bloom_alert")) {
                 e.Param("tile_index", idx);
                 e.Param("phosphorus_value", phos);
             }
@@ -1468,14 +1504,14 @@ namespace Zavala.Data {
 
         private void LogGlobalAlertDisplayed(AlertData data) {
             // global_alert_displayed { alert_type, node_id }
-            using (var e = m_Log.NewEvent("global_alert_displayed")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.GlobalAlertDisplayed, "global_alert_displayed")) {
                 e.Param("alert_type", EnumLookup.AlertType[(int) data.Type]);
             }
         }
 
         private void LogGlobalAlertClicked(AlertData data) {
             // click_global_alert  { alert_type, node_id }
-            using (var e = m_Log.NewEvent("click_global_alert")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickGlobalAlert, "click_global_alert")) {
                 e.Param("alert_type", EnumLookup.AlertType[(int) data.Type]);
             }
         }
@@ -1494,7 +1530,7 @@ namespace Zavala.Data {
             // save this building for inspector dismiss and inspector displayed events
             m_InspectingBuilding = data;
 
-            using (var e = m_Log.NewEvent("click_inspect_building")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickInspectBuilding, "click_inspect_building")) {
                 e.Param("building_type", EnumLookup.BuildingType[(int)data.Type]);
                 e.Param("building_id", data.Id);
                 e.Param("tile_index", data.TileIndex);
@@ -1503,7 +1539,7 @@ namespace Zavala.Data {
 
         private void LogDismissInspector() {
             // dismiss_building_inspector: { building_type, building_id, tile_index }
-            using (var e = m_Log.NewEvent("dismiss_building_inspector")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.DismissBuildingInspector, "dismiss_building_inspector")) {
                 e.Param("building_type", EnumLookup.BuildingType[(int)m_InspectingBuilding.Type]);
                 e.Param("building_id", m_InspectingBuilding.Id);
                 e.Param("tile_index", m_InspectingBuilding.TileIndex);
@@ -1529,7 +1565,7 @@ namespace Zavala.Data {
             }
             */
 
-            using (var e = m_Log.NewEvent("city_inspector_displayed"))
+            using (var e = m_Log.NewEvent(OGDEventCodes.CityInspectorDisplayed, "city_inspector_displayed"))
             {
                 e.Param("building_id", m_InspectingBuilding.Id);
                 e.Param("tile_index", m_InspectingBuilding.TileIndex);
@@ -1583,7 +1619,7 @@ namespace Zavala.Data {
                 d.ToJson(m_JsonBuilder).EndObject();
             }
             m_JsonBuilder.EndArray();
-            m_Log.Log("grain_inspector_displayed", m_JsonBuilder.End());
+            m_Log.Log(OGDEventCodes.GrainInspectorDisplayed, "grain_inspector_displayed", m_JsonBuilder.End());
         }
 
         private void LogDairyFarmInspectorDisplayed(DairyFarmData data) {
@@ -1643,14 +1679,14 @@ namespace Zavala.Data {
                 d.ToJson(m_JsonBuilder).EndObject();
             }
             m_JsonBuilder.EndArray();
-            m_Log.Log("dairy_inspector_displayed", m_JsonBuilder.End());
+            m_Log.Log(OGDEventCodes.DairyInspectorDisplayed, "dairy_inspector_displayed", m_JsonBuilder.End());
         }
 
         private void LogStorageInspectorDisplayed(StorageData data) {
             LogCommonInspectorDisplayed();
 
             // storage_inspector_displayed : { building_id, tile_index, units_filled : int }
-            using (var e = m_Log.NewEvent("storage_inspector_displayed")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.StorageInspectorDisplayed, "storage_inspector_displayed")) {
                 e.Param("building_id", m_InspectingBuilding.Id);
                 e.Param("tile_index", m_InspectingBuilding.TileIndex);
                 e.Param("units_filled", data.UnitsFilled);
@@ -1663,7 +1699,7 @@ namespace Zavala.Data {
         /// </summary>
         private void LogCommonInspectorDisplayed() {
             // building_inspector_displayed : { building_type, building_id, tile_index}
-            using (var e = m_Log.NewEvent("building_inspector_displayed")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.BuildingInspectorDisplayed, "building_inspector_displayed")) {
                 e.Param("building_type", EnumLookup.BuildingType[(int)m_InspectingBuilding.Type]);
                 e.Param("building_id", m_InspectingBuilding.Id);
                 e.Param("tile_index", m_InspectingBuilding.TileIndex);
@@ -1672,7 +1708,7 @@ namespace Zavala.Data {
 
         private void LogClickInspectorTab(string name) {
             // click_inspector_tab { tab_name }
-            using (var e = m_Log.NewEvent("click_inspector_tab")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickInspectorTab, "click_inspector_tab")) {
                 e.Param("tab_name", name);
             }
         }
@@ -1688,7 +1724,7 @@ namespace Zavala.Data {
         //}
         //private void LogStartGrowAlgae(AlgaeData data) {
         //    // algae_growth_begin { tile_index, phosphorus_value, algae_percent }
-        //    using (var e = m_Log.NewEvent("algae_growth_begin")) {
+        //    using (var e = m_Log.NewEvent(OGDEventCodes.AlgaeGrowthBegin, "algae_growth_begin")) {
         //        e.Param("tile_index", data.TileIndex);
         //        e.Param("phosphorus_value", data.Phosphorus);
         //        e.Param("algae_percent", data.Algae);
@@ -1697,7 +1733,7 @@ namespace Zavala.Data {
 
         //private void LogEndGrowAlgae(AlgaeData data) {
         //    // algae_growth_end { tile_index, phosphorus_value, algae_percent }
-        //    using (var e = m_Log.NewEvent("algae_growth_end")) {
+        //    using (var e = m_Log.NewEvent(OGDEventCodes.AlgaeGrowthEnd, "algae_growth_end")) {
         //        e.Param("tile_index", data.TileIndex);
         //        e.Param("phosphorus_value", data.Phosphorus);
         //        e.Param("algae_percent", data.Algae);
@@ -1727,7 +1763,7 @@ namespace Zavala.Data {
 
         private void LogStartDialogue(ScriptNodeData data) {
             //dialog_start { skippable: bool, node_id}
-            using (var e = m_Log.NewEvent("dialogue_start")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.DialogueStart, "dialogue_start")) {
                 e.Param("skippable", data.Skippable);
                 e.Param("node_id", data.NodeId);
             }
@@ -1735,7 +1771,7 @@ namespace Zavala.Data {
 
         private void LogDialogueAdvanced() {
             // click_next_character_line { character_name, character_type, line_text }
-            using (var e = m_Log.NewEvent("click_next_character_line")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickNextCharacterLine, "click_next_character_line")) {
                 // is it necessary to re-log the line we just logged?
                 e.Param("character_name", m_CurrentLine.CharName);
                 e.Param("character_type", m_CurrentLine.CharTitle);
@@ -1746,7 +1782,7 @@ namespace Zavala.Data {
 
         private void LogDialogueDisplayed() {
             //character_line_displayed { character_name, character_type, line_text }
-            using (var e = m_Log.NewEvent("character_line_displayed")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.CharacterLineDisplayed, "character_line_displayed")) {
                 e.Param("character_name", m_CurrentLine.CharName);
                 e.Param("character_type", m_CurrentLine.CharTitle);
                 e.Param("line_text", m_CurrentLine.Text);
@@ -1755,7 +1791,7 @@ namespace Zavala.Data {
 
         private void LogEndDialogue(ScriptNodeData data) {
             //dialog_end { skippable, node_id }
-            using (var e = m_Log.NewEvent("dialogue_end")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.DialogueEnd, "dialogue_end")) {
                 e.Param("skippable", data.Skippable);
                 e.Param("node_id", data.NodeId);
             }
@@ -1765,7 +1801,7 @@ namespace Zavala.Data {
             // cutscene_started { cutscene_id }
             m_CurrentCutscene = (short)id;
             m_CurrentCutscenePage = 0;                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
-            using (var e = m_Log.NewEvent("cutscene_start")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.CutsceneStart, "cutscene_start")) {
                 e.Param("cutscene_id", id);
             }
 
@@ -1773,7 +1809,7 @@ namespace Zavala.Data {
 
         private void LogCutscenePageAdvanced() {
             //click_cutscene_next { cutscene_id, page_id }
-            using (var e = m_Log.NewEvent("click_cutscene_next")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.ClickCutsceneNext, "click_cutscene_next")) {
                 e.Param("cutscene_id", m_CurrentCutscene);
                 e.Param("page_id", m_CurrentCutscenePage);
             }
@@ -1782,7 +1818,7 @@ namespace Zavala.Data {
 
         private void LogCutscenePageDisplayed() {
             // cutscene_page_displayed { cutscene_id, page_id, frame_ids : List[str], page_text }
-            using (var e = m_Log.NewEvent("cutscene_page_displayed")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.CutscenePageDisplayed, "cutscene_page_displayed")) {
                 e.Param("cutscene_id", m_CurrentCutscene);
                 e.Param("page_id", m_CurrentCutscenePage);
                 // TODO: e.Param("frame_ids", [str]);
@@ -1792,7 +1828,7 @@ namespace Zavala.Data {
 
         private void LogEndCutscene() {
             // cutscene_end { cutscene_id }
-            using (var e = m_Log.NewEvent("cutscene_end")) {
+            using (var e = m_Log.NewEvent(OGDEventCodes.CutsceneEnd, "cutscene_end")) {
                 e.Param("cutscene_id", m_CurrentCutscene);
             }
             m_CurrentCutscene = -1;
@@ -1807,7 +1843,7 @@ namespace Zavala.Data {
             m_JsonBuilder.BeginObject("map_state");
             GenerateMapState(m_JsonBuilder);
             m_JsonBuilder.EndObject();
-            m_Log.Log("win_game", m_JsonBuilder.End());
+            m_Log.Log(OGDEventCodes.WinGame, "win_game", m_JsonBuilder.End());
         }
         
         private void LogFailedGame(LossData data) {
@@ -1819,17 +1855,17 @@ namespace Zavala.Data {
             m_JsonBuilder.BeginObject("map_state");
             GenerateMapState(m_JsonBuilder);
             m_JsonBuilder.EndObject();
-            m_Log.Log("lose_game", m_JsonBuilder.End());
+            m_Log.Log(OGDEventCodes.LoseGame, "lose_game", m_JsonBuilder.End());
         }
 
         private void LogConditionMet(EndConditionData data) {
             // end_condition_achieved: { end_type: enum, condition_type: enum, county: int }
             const string id = "end_condition_achieved";
-            using (var e = m_Log.NewEvent(id, m_JsonBuilder)) {
-                e.Field("end_type", data.EndType);
-                e.Field("condition_type", data.ConditionType);
-                e.Field("county_name", EnumLookup.RegionName[data.Region]);
-            }
+            m_JsonBuilder.Begin()
+                .Field("end_type", data.EndType)
+                .Field("condition_type", data.ConditionType)
+                .Field("county_name", EnumLookup.RegionName[data.Region]);
+            m_Log.Log(OGDEventCodes.EndConditionAchieved, id, m_JsonBuilder.End());
             if (data.EndType.Equals(EnumLookup.Get(EndType.Succeeded))) {
                 UpdateWinConditionState(data.ConditionType, true);
             }
@@ -1838,11 +1874,11 @@ namespace Zavala.Data {
         private void LogConditionLost(EndConditionData data) {
             // end_condition_lost: { end_type: enum, condition_type: enum, county: int }
             const string id = "end_condition_lost";
-            using (var e = m_Log.NewEvent(id, m_JsonBuilder)) {
-                e.Field("end_type", data.EndType);
-                e.Field("condition_type", data.ConditionType);
-                e.Field("county_name", EnumLookup.RegionName[data.Region]);
-            }
+            m_JsonBuilder.Begin()
+                .Field("end_type", data.EndType)
+                .Field("condition_type", data.ConditionType)
+                .Field("county_name", EnumLookup.RegionName[data.Region]);
+            m_Log.Log(OGDEventCodes.EndConditionLost, id, m_JsonBuilder.End());
             if (data.EndType.Equals(EnumLookup.Get(EndType.Succeeded))) {
                 UpdateWinConditionState(data.ConditionType, false);
             }
