@@ -44,7 +44,7 @@ four-digit catalog code is a like-for-like swap. Measured at **+0 bytes**.
 
 Codes are defined in `Assets/Code/Data/Logging/OGDEventCodes.cs`, which aliases the generated
 catalog (`OGD.OGDEvents`) rather than hard-coding integers, so catalog changes arrive with the
-next package bump. All 73 of Bloom's logged events map to a standard type; none are invented.
+next package bump. All 74 of Bloom's logged events map to a standard type; none are invented.
 
 | Event | `event_id` | Standard type |
 | --- | --- | --- |

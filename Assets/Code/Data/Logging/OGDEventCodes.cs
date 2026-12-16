@@ -24,6 +24,9 @@ namespace Zavala.Data {
         /// <summary>bloom_alert &#8594; StartSystemSignal (7600)</summary>
         public const int BloomAlert = OGDEvents.SystemAction.SystemSignaling.StartSystemSignal;
 
+        /// <summary>build_menu_displayed &#8594; OpenInterface (4701)</summary>
+        public const int BuildMenuDisplayed = OGDEvents.PlayerAction.InterfaceStructuralNavigation.OpenInterface;
+
         /// <summary>building_dequeued &#8594; Unassign (4601)</summary>
         public const int BuildingDequeued = OGDEvents.PlayerAction.Simulation.Unassign;
 
